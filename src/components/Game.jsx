@@ -62,6 +62,7 @@ function buildGame(levelIdx, lives, score, hasPowerup = false, powerupType = 'fi
       pvx: 0,
       pvy: 0,
       ...(p.crumble ? { crumbling: false, crumbleTimer: 0, broken: false } : {}),
+      ...(ld.isBoss && p.y < 418 ? { fbHp: getPlatFbHp(diffMult), fbBroken: false } : {}),
     })),
     enemies: ld.enemies.map(e => ({
       x: e.x,
@@ -113,6 +114,8 @@ function buildGame(levelIdx, lives, score, hasPowerup = false, powerupType = 'fi
     timer: 0,
     prevJump: false,
     prevShoot: false,
+    powerupMsg: null,    // { type, timer } — shown after pickup
+    powerupMsgTimer: 0,
     stars: Array.from({ length: 55 }, () => ({
       x: rng(ld.worldW),
       y: rng(H * 0.72),
@@ -128,7 +131,7 @@ function buildGame(levelIdx, lives, score, hasPowerup = false, powerupType = 'fi
     boss: ld.isBoss ? {
       x: 325, y: 140,
       w: 150, h: 110,
-      hp: stageIdx === 0 ? 9 : 13, maxHp: stageIdx === 0 ? 9 : 13,
+      hp: stageIdx === 0 ? 23 : 33, maxHp: stageIdx === 0 ? 23 : 33,
       vx: 1.0,
       floatT: 0,
       hitTimer: 0,
@@ -144,8 +147,11 @@ function buildGame(levelIdx, lives, score, hasPowerup = false, powerupType = 'fi
       mirrorDuration: 0,
       walls: [],
       wallTimer: 0,
+      berserk: false,
+      berserkTimer: 0,
+      dynPlatTimer: Math.floor(Math.random() * 300),
     } : null,
-    introTimer: ld.isBoss ? 210 : 0,  // boss intro countdown (3.5s)
+    introTimer: ld.isBoss ? 60 : 0,   // boss fight start: 1 s fade-from-black
   };
 }
 
@@ -195,6 +201,10 @@ function updatePlatforms(gs) {
       }
     }
   }
+  // Purge expired dynamic boss platforms
+  if (gs.platforms.some(p => p.isDynBoss && p.broken)) {
+    gs.platforms = gs.platforms.filter(p => !(p.isDynBoss && p.broken));
+  }
 }
 
 function resolvePlayer(gs) {
@@ -205,7 +215,7 @@ function resolvePlayer(gs) {
   p.x = clamp(p.x, 0, gs.worldW - p.w);
 
   for (const pl of gs.platforms) {
-    if (pl.crumble && pl.broken) continue;
+    if ((pl.crumble && pl.broken) || pl.fbBroken) continue;
     if (!aabb(p, pl)) continue;
     // Skip horizontal push when player is sitting on top of (or above) this platform.
     // Without this guard, an upward-moving platform that has risen into the player's
@@ -223,7 +233,7 @@ function resolvePlayer(gs) {
   p.standingOn = null;
 
   for (const pl of gs.platforms) {
-    if (pl.crumble && pl.broken) continue;
+    if ((pl.crumble && pl.broken) || pl.fbBroken) continue;
     if (!aabb(p, pl)) continue;
     const overlapB = p.y + p.h - pl.y;
     const overlapT = pl.y + pl.h - p.y;
@@ -280,8 +290,8 @@ function updatePlayer(gs, keys) {
   }
   gs.prevJump = jump;
 
-  // Z key — fireball shoot or shield toggle
-  const shoot = keys.has('z') || keys.has('Z');
+  // F key — fireball shoot or shield toggle
+  const shoot = keys.has('f') || keys.has('F');
 
   // Tick shield timers every frame
   if (p.shieldTimer > 0) {
@@ -343,7 +353,7 @@ function updateEnemies(gs) {
   }
 }
 
-function checkPlayerEnemies(gs, addScore, onHit) {
+function checkPlayerEnemies(gs, addScore, onHit, onLostLife) {
   const p = gs.player;
   if (p.invincible > 0) return;
 
@@ -360,19 +370,20 @@ function checkPlayerEnemies(gs, addScore, onHit) {
       p.vy = JUMP_FORCE * 0.45;
       p.vx = p.facingRight ? -3 : 3;
       if (p.shieldActive) {
-        // Shield absorbs — break it and start cooldown
         p.shieldTimer    = 0;
         p.shieldCooldown = SHIELD_COOLDOWN;
         spawnParticles(gs.particles, p.x + p.w / 2, p.y + p.h / 2, 20, '#44ccff');
+        onLostLife?.();
       } else if (p.hasPowerup) {
-        // Powerup absorbs the hit — lose powerup, keep the life
         p.hasPowerup = false;
         p.shootCooldown = 0;
         p.shieldTimer    = 0;
         p.shieldCooldown = 0;
         spawnParticles(gs.particles, p.x + p.w / 2, p.y, 18, '#ffdd00');
+        onLostLife?.();
       } else {
         onHit();
+        onLostLife?.();
       }
     }
   }
@@ -454,6 +465,7 @@ function updateEnemyBullets(gs, callbacks) {
           p.shieldTimer    = 0;
           p.shieldCooldown = SHIELD_COOLDOWN;
           spawnParticles(gs.particles, b.x, b.y, 14, '#44ccff');
+          callbacks.lostLife?.();
         } else {
           p.invincible = 90;
           p.vy = JUMP_FORCE * 0.4;
@@ -463,9 +475,11 @@ function updateEnemyBullets(gs, callbacks) {
             p.shieldTimer    = 0;
             p.shieldCooldown = 0;
             spawnParticles(gs.particles, p.x + p.w / 2, p.y, 18, '#ffdd00');
+            callbacks.lostLife?.();
           } else {
             gs.lives--;
             spawnParticles(gs.particles, b.x, b.y, 12, '#ff6600');
+            callbacks.lostLife?.();
             if (gs.lives <= 0) { gs.phase = 'gameover'; callbacks.sync(gs); }
           }
         }
@@ -516,6 +530,7 @@ function checkPowerups(gs) {
       p.hasPowerup   = true;
       p.powerupType  = pu.type;
       spawnParticles(gs.particles, pu.x, pu.y, 22, pu.type === 'shield' ? '#44ccff' : '#ffee00');
+      gs.powerupMsgTimer = 240; // show for 4 s
     }
   }
 }
@@ -553,6 +568,18 @@ function getWallInterval(diffMult) {
   if (diffMult <= 0.35) return 300; // Easy  5 s
   if (diffMult <= 0.65) return 240; // Medium 4 s
   return 180;                        // Hard  3 s
+}
+
+function getDynPlatInterval(diffMult) {
+  if (diffMult <= 0.35) return 600;  // Easy   10 s
+  if (diffMult <= 0.65) return 900;  // Medium 15 s
+  return 1200;                        // Hard   20 s
+}
+
+function getPlatFbHp(diffMult) {
+  if (diffMult <= 0.35) return 10; // Easy
+  if (diffMult <= 0.65) return 8;  // Medium
+  return 5;                         // Hard
 }
 
 const WALL_DURATION = 180; // 3 s — same for all difficulties
@@ -656,45 +683,118 @@ function updateBoss(gs, addScore, callbacks) {
     }
   }
 
-  // ── Stage-2 walls ────────────────────────────────────────────────────────
-  if (b.stageIdx >= 1) {
-    b.wallTimer++;
-    if (b.wallTimer >= getWallInterval(gs.diffMult)) {
-      b.wallTimer = 0;
-      // Pick random x, avoid player's current position ±60 px
-      let wx;
-      const p = gs.player;
-      do {
-        wx = 50 + Math.floor(Math.random() * 700);
-      } while (Math.abs(wx + WALL_W / 2 - (p.x + p.w / 2)) < 70);
-      b.walls.push({ x: wx, y: BOSS_GROUND_Y - WALL_H, w: WALL_W, h: WALL_H, life: WALL_DURATION });
+  // ── Berserk mode (triggers below 40 % HP) ──────────────────────────────
+  if (!b.berserk && b.hp / b.maxHp < 0.4) {
+    b.berserk = true;
+    b.berserkTimer = 0;
+    spawnParticles(gs.particles, b.x + b.w / 2, b.y + b.h / 2, 40, '#ff0000');
+    spawnParticles(gs.particles, b.x + b.w / 2, b.y + b.h / 2, 30, '#ff8800');
+  }
+
+  // ── Walls (all bosses) ────────────────────────────────────────────────────
+  b.wallTimer++;
+  if (b.wallTimer >= getWallInterval(gs.diffMult)) {
+    b.wallTimer = 0;
+    let wx;
+    do {
+      wx = 50 + Math.floor(Math.random() * 700);
+    } while (Math.abs(wx + WALL_W / 2 - (p.x + p.w / 2)) < 70);
+    b.walls.push({ x: wx, y: BOSS_GROUND_Y - WALL_H, w: WALL_W, h: WALL_H, life: WALL_DURATION });
+  }
+  for (const w of b.walls) w.life--;
+  b.walls = b.walls.filter(w => w.life > 0);
+
+  // ── Dynamic destruction platforms (stage 2 berserk only) ────────────────
+  if (b.stageIdx >= 1 && b.berserk) b.dynPlatTimer++;
+  if (b.stageIdx >= 1 && b.berserk && b.dynPlatTimer >= getDynPlatInterval(gs.diffMult)) {
+    b.dynPlatTimer = 0;
+    const elevPlats = gs.platforms.filter(pl => pl.y < 400 && !pl.isDynBoss && !pl.fbBroken);
+    if (elevPlats.length > 0) {
+      const base = elevPlats[Math.floor(Math.random() * elevPlats.length)];
+      const dynW = Math.max(28, Math.round(base.w * 0.5));
+      const maxX = base.x + base.w - dynW;
+      const wx2  = maxX > base.x ? base.x + Math.floor(Math.random() * (maxX - base.x + 1)) : base.x;
+      gs.platforms.push({
+        x: wx2, y: base.y, w: dynW, h: base.h,
+        ox: wx2, oy: base.y, pvx: 0, pvy: 0,
+        crumble: true, crumbling: true, crumbleTimer: 0, broken: false,
+        fbHp: getPlatFbHp(gs.diffMult),
+        isDynBoss: true,
+      });
     }
-    for (const w of b.walls) w.life--;
-    b.walls = b.walls.filter(w => w.life > 0);
   }
 
-  // ── Fireballs ─────────────────────────────────────────────────────────────
-  b.fireTimer++;
-  if (b.fireTimer >= getBossFireInterval(gs.diffMult)) {
-    b.fireTimer = 0;
-    const bCx = b.x + b.w / 2;
-    const bCy = b.y + b.h;
-    const pCx = p.x + p.w / 2;
-    const pCy = p.y + p.h / 2;
-    const dx = pCx - bCx;
-    const dy = pCy - bCy;
-    const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-    const spd = 3.8 * gs.diffMult;
-    b.fireballs.push({ x: bCx, y: bCy, vx: (dx / dist) * spd, vy: (dy / dist) * spd, r: 9, life: 320 });
+  // ── Fireballs — normal or berserk pattern ────────────────────────────────
+  if (b.berserk) {
+    b.berserkTimer++;
+    if (b.stageIdx === 0) {
+      // Stage 1 berserk: circle of 12 fireballs every 3 s
+      if (b.berserkTimer % 180 === 0) {
+        const bCx = b.x + b.w / 2;
+        const bCy = b.y + b.h / 2;
+        for (let i = 0; i < 12; i++) {
+          const angle = (i / 12) * Math.PI * 2;
+          b.fireballs.push({ x: bCx, y: bCy, vx: Math.cos(angle) * 2.5, vy: Math.sin(angle) * 2.5, r: 8, life: 360 });
+        }
+      }
+    } else {
+      // Stage 2 berserk: machine gun — 4 s on, 6 s off (600-frame cycle)
+      const mgCycle = b.berserkTimer % 600;
+      if (mgCycle < 240 && mgCycle % 12 === 0) {
+        const bCx = b.x + b.w / 2;
+        const bCy = b.y + b.h;
+        const dx2 = p.x + p.w / 2 - bCx;
+        const dy2 = p.y + p.h / 2 - bCy;
+        const d2  = Math.sqrt(dx2 * dx2 + dy2 * dy2) || 1;
+        b.fireballs.push({ x: bCx, y: bCy, vx: (dx2 / d2) * 4.5, vy: (dy2 / d2) * 4.5, r: 7, life: 300 });
+      }
+    }
+  } else {
+    b.fireTimer++;
+    if (b.fireTimer >= getBossFireInterval(gs.diffMult)) {
+      b.fireTimer = 0;
+      const bCx = b.x + b.w / 2;
+      const bCy = b.y + b.h;
+      const dx = p.x + p.w / 2 - bCx;
+      const dy = p.y + p.h / 2 - bCy;
+      const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+      const spd  = 3.8 * gs.diffMult;
+      b.fireballs.push({ x: bCx, y: bCy, vx: (dx / dist) * spd, vy: (dy / dist) * spd, r: 9, life: 320 });
+    }
   }
 
-  // Move fireballs + collision
+  // Move fireballs — platform collision first, then player
   for (const fb of b.fireballs) {
     fb.x += fb.vx;
     fb.y += fb.vy;
     fb.vy += 0.07;
     fb.life--;
 
+    if (fb.life <= 0) continue;
+
+    // Platforms stop fireballs
+    for (const pl of gs.platforms) {
+      if ((pl.crumble && pl.broken) || pl.fbBroken) continue;
+      if (pl.y >= BOSS_GROUND_Y) continue; // ground doesn't block
+      if (fb.x + fb.r > pl.x && fb.x - fb.r < pl.x + pl.w &&
+          fb.y + fb.r > pl.y && fb.y - fb.r < pl.y + pl.h) {
+        fb.life = 0;
+        spawnParticles(gs.particles, fb.x, fb.y, 6, '#ff6600');
+        if (pl.fbHp !== undefined) {
+          pl.fbHp--;
+          if (pl.fbHp <= 0) {
+            if (pl.crumble || pl.isDynBoss) { pl.broken = true; }
+            else { pl.fbBroken = true; }
+            spawnParticles(gs.particles, pl.x + pl.w / 2, pl.y, 14, '#886644');
+          }
+        }
+        break;
+      }
+    }
+
+    if (fb.life <= 0) continue;
+
+    // Player collision
     if (p.invincible === 0) {
       const hit = (
         fb.x + fb.r > p.x && fb.x - fb.r < p.x + p.w &&
@@ -703,12 +803,11 @@ function updateBoss(gs, addScore, callbacks) {
       if (hit) {
         fb.life = 0;
         if (p.shieldActive) {
-          // Shield absorbs — break it and start cooldown
           p.shieldTimer    = 0;
           p.shieldCooldown = SHIELD_COOLDOWN;
           spawnParticles(gs.particles, fb.x, fb.y, 14, '#44ccff');
+          callbacks.lostLife?.();
         } else if (p.hasPowerup) {
-          // Powerup absorbs — same as mob hit
           p.hasPowerup = false;
           p.shootCooldown = 0;
           p.shieldTimer    = 0;
@@ -716,11 +815,13 @@ function updateBoss(gs, addScore, callbacks) {
           p.invincible = 90;
           p.vy = JUMP_FORCE * 0.4;
           spawnParticles(gs.particles, fb.x, fb.y, 18, '#ffdd00');
+          callbacks.lostLife?.();
         } else {
           p.invincible = 90;
           p.vy = JUMP_FORCE * 0.4;
           gs.lives--;
           spawnParticles(gs.particles, fb.x, fb.y, 14, '#ff6600');
+          callbacks.lostLife?.();
           if (gs.lives <= 0) {
             gs.phase = 'gameover';
             callbacks.sync(gs);
@@ -856,6 +957,8 @@ function drawPlatforms(ctx, gs) {
   for (const p of gs.platforms) {
     const sx = p.x - cx;
     if (sx + p.w < -10 || sx > W + 10) continue;
+
+    if (p.fbBroken) continue;
 
     if (p.crumble) {
       drawCrumblePlatform(ctx, sx, p, gs.diffMult, gs.timer);
@@ -1495,6 +1598,20 @@ function drawBoss(ctx, gs) {
     ctx.restore();
   }
 
+  // ── Berserk aura ─────────────────────────────────────────────────────────
+  if (b.berserk) {
+    const pulse = 0.5 + Math.sin(t * 0.3) * 0.5;
+    ctx.save();
+    ctx.shadowColor = '#ff0000';
+    ctx.shadowBlur  = 40 + pulse * 20;
+    ctx.strokeStyle = `rgba(255,40,0,${0.45 + pulse * 0.4})`;
+    ctx.lineWidth   = 5;
+    ctx.beginPath();
+    ctx.ellipse(bx + b.w / 2, by + b.h / 2, b.w / 2 + 16, b.h / 2 + 16, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // ── Boss body ─────────────────────────────────────────────────────────────
   if (b.stageIdx >= 1) {
     drawWizardBoss(ctx, bx, by, b.w, b.h, flashing, b, t);
@@ -1582,8 +1699,15 @@ function drawBossHUD(ctx, gs) {
 
   // Filled portion
   const hpW = Math.max(0, (b.hp / b.maxHp) * barW);
-  ctx.fillStyle = b.hp > Math.ceil(b.maxHp * 0.25) ? '#dd2200' : '#ff8800';
+  ctx.fillStyle = b.berserk ? '#ff2200' : (b.hp > Math.ceil(b.maxHp * 0.25) ? '#dd2200' : '#ff8800');
   if (hpW > 0) drawRound(ctx, bx, by, hpW, barH, 3);
+
+  // Berserk flash overlay on bar
+  if (b.berserk && hpW > 0) {
+    const flash = 0.25 + Math.sin(gs.timer * 0.28) * 0.25;
+    ctx.fillStyle = `rgba(255,100,0,${flash})`;
+    drawRound(ctx, bx, by, hpW, barH, 3);
+  }
 
   // Label
   ctx.textAlign = 'center';
@@ -1591,6 +1715,14 @@ function drawBossHUD(ctx, gs) {
   ctx.font = 'bold 12px "Courier New", monospace';
   ctx.fillStyle = 'white';
   ctx.fillText(`BOSS  ♥ ${b.hp} / ${b.maxHp}`, W / 2, by + barH / 2 + 1);
+
+  // Berserk warning text
+  if (b.berserk && Math.floor(gs.timer / 20) % 2 === 0) {
+    ctx.font = 'bold 11px "Courier New", monospace';
+    ctx.fillStyle = '#ff4400';
+    ctx.fillText('⚡  BERSERK  ⚡', W / 2, by + barH + 15);
+  }
+
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
 }
@@ -1601,50 +1733,111 @@ function drawLevelIntro(ctx, gs) {
   const isBoss   = levelPos === 3;
   const stageNum = stageIdx + 1;
   const levelNum = levelPos + 1;
-
-  // Solid dark background
-  ctx.fillStyle = '#06060f';
-  ctx.fillRect(0, 0, W, H);
+  const t = gs.timer;
 
   ctx.textAlign    = 'center';
   ctx.textBaseline = 'middle';
 
-  // Stage label
-  ctx.font      = 'bold 16px "Courier New", monospace';
-  ctx.fillStyle = '#6688aa';
-  ctx.fillText(`— STAGE ${stageNum} —`, W / 2, H / 2 - 80);
-
-  // Level title
   if (isBoss) {
-    ctx.save();
-    ctx.shadowColor = '#ff4400';
-    ctx.shadowBlur  = 28;
-    ctx.font        = 'bold 52px "Courier New", monospace';
-    ctx.fillStyle   = '#ff5522';
-    ctx.fillText('BOSS FIGHT', W / 2, H / 2 - 20);
-    ctx.restore();
+    // ── Boss countdown screen ─────────────────────────────────────────────
+    const bgProgress = Math.min(1, t / 200);
+    const bgR = Math.floor(6 + bgProgress * 55);
+    ctx.fillStyle = `rgb(${bgR},2,4)`;
+    ctx.fillRect(0, 0, W, H);
+
+    // Stage / name strip
+    const nameAlpha = Math.min(1, t / 20);
+    ctx.globalAlpha = nameAlpha;
+    ctx.font      = 'bold 14px "Courier New", monospace';
+    ctx.fillStyle = '#993333';
+    ctx.fillText(`— STAGE ${stageNum} BOSS —`, W / 2, 46);
+    ctx.font      = '13px "Courier New", monospace';
+    ctx.fillStyle = '#772222';
+    ctx.fillText(gs.name, W / 2, 65);
+    ctx.globalAlpha = 1;
+
+    // Helper: draw one countdown digit for its 60-frame window
+    const drawDigit = (text, localT) => {
+      if (localT < 0 || localT >= 60) return;
+      const popIn   = localT < 10 ? localT / 10 : 1;
+      const fadeOut = localT > 48 ? (60 - localT) / 12 : 1;
+      const scale   = localT < 10 ? (1.5 - 0.05 * localT) : 1;
+      ctx.save();
+      ctx.globalAlpha = popIn * fadeOut;
+      ctx.translate(W / 2, H / 2 + 30);
+      ctx.scale(scale, scale);
+      ctx.shadowColor = '#ff5500';
+      ctx.shadowBlur  = 30 + Math.sin(localT * 0.3) * 12;
+      ctx.font = 'bold 170px "Courier New", monospace';
+      ctx.fillStyle = localT < 10 ? '#ffaa44' : '#ff4400';
+      ctx.fillText(text, 0, 0);
+      ctx.restore();
+    };
+
+    drawDigit('3', t);
+    drawDigit('2', t - 60);
+    drawDigit('1', t - 120);
+
+    // FIGHT! (frames 180-250)
+    if (t >= 180) {
+      const ft = t - 180;
+      // Brief warm flash
+      if (ft < 10) {
+        ctx.fillStyle = `rgba(255,160,80,${(10 - ft) / 10 * 0.65})`;
+        ctx.fillRect(0, 0, W, H);
+      }
+      const alpha = Math.min(1, ft / 12);
+      const pulse = 1 + Math.sin(ft * 0.2) * 0.06;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(W / 2, H / 2 + 10);
+      ctx.scale(pulse, pulse);
+      ctx.shadowColor = '#ff0000';
+      ctx.shadowBlur  = 55 + Math.sin(ft * 0.22) * 20;
+      ctx.font = 'bold 96px "Courier New", monospace';
+      ctx.fillStyle = '#ff2200';
+      ctx.fillText('FIGHT!', 0, 0);
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = 'rgba(255,100,40,0.35)';
+      ctx.fillText('FIGHT!', 0, 0);
+      ctx.restore();
+    }
+
+    // Lives strip
+    ctx.globalAlpha = Math.min(1, t / 20) * 0.55;
+    ctx.font      = 'bold 14px "Courier New", monospace';
+    ctx.fillStyle = '#ff4466';
+    const livesStrB = gs.lives <= 8 ? '♥'.repeat(gs.lives) : `♥ x${gs.lives}`;
+    ctx.fillText(livesStrB, W / 2, H - 28);
+    ctx.globalAlpha = 1;
+
   } else {
+    // ── Normal level intro ────────────────────────────────────────────────
+    ctx.fillStyle = '#06060f';
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.font      = 'bold 16px "Courier New", monospace';
+    ctx.fillStyle = '#6688aa';
+    ctx.fillText(`— STAGE ${stageNum} —`, W / 2, H / 2 - 80);
+
     ctx.font      = 'bold 40px "Courier New", monospace';
     ctx.fillStyle = '#ffffff';
     ctx.fillText(`Level ${levelNum}`, W / 2, H / 2 - 20);
+
+    ctx.font      = '18px "Courier New", monospace';
+    ctx.fillStyle = '#aabbcc';
+    ctx.fillText(gs.name, W / 2, H / 2 + 32);
+
+    ctx.font      = 'bold 18px "Courier New", monospace';
+    ctx.fillStyle = '#ff4466';
+    const livesStr = gs.lives <= 8 ? '♥'.repeat(gs.lives) : `♥ x${gs.lives}`;
+    ctx.fillText(livesStr, W / 2, H / 2 + 74);
+
+    const pulse = 0.55 + Math.abs(Math.sin(t * 0.06)) * 0.45;
+    ctx.font      = '14px "Courier New", monospace';
+    ctx.fillStyle = `rgba(180,200,220,${pulse})`;
+    ctx.fillText('Press SPACE to begin', W / 2, H / 2 + 110);
   }
-
-  // Level name
-  ctx.font      = '18px "Courier New", monospace';
-  ctx.fillStyle = '#aabbcc';
-  ctx.fillText(gs.name, W / 2, H / 2 + 32);
-
-  // Dude's lives
-  ctx.font      = 'bold 18px "Courier New", monospace';
-  ctx.fillStyle = '#ff4466';
-  const livesStr = gs.lives <= 8 ? '♥'.repeat(gs.lives) : `♥ x${gs.lives}`;
-  ctx.fillText(livesStr, W / 2, H / 2 + 74);
-
-  // Prompt
-  const pulse = 0.55 + Math.abs(Math.sin(gs.timer * 0.06)) * 0.45;
-  ctx.font      = '14px "Courier New", monospace';
-  ctx.fillStyle = `rgba(180,200,220,${pulse})`;
-  ctx.fillText('Press SPACE to begin', W / 2, H / 2 + 110);
 
   ctx.textAlign    = 'left';
   ctx.textBaseline = 'alphabetic';
@@ -2032,7 +2225,7 @@ function drawStartScreen(ctx) {
   ctx.fillStyle = '#8899bb';
   ctx.fillText('Arrow Keys / WASD  ·  Space / W / ↑ to jump (double jump!)', W / 2, H / 2 + 42);
   ctx.fillText('Stomp enemies  ·  Collect coins  ·  Reach the flag', W / 2, H / 2 + 62);
-  ctx.fillText('Grab the ★ in level 2 to shoot fire with Z', W / 2, H / 2 + 80);
+  ctx.fillText('Grab the ★ in level 2 to shoot fire with F', W / 2, H / 2 + 80);
 
   // Pulsing start prompt
   const pulse = 0.65 + Math.abs(Math.sin(t * 0.045)) * 0.35;
@@ -2052,6 +2245,7 @@ function updateGame(gs, keys, callbacks) {
   gs.timer++;
   if (gs.introTimer > 0) { gs.introTimer--; }
   if (gs.lifeRestoreFlash > 0) { gs.lifeRestoreFlash--; }
+  if (gs.powerupMsgTimer > 0) { gs.powerupMsgTimer--; }
 
   updatePlatforms(gs);
   updateEnemies(gs);
@@ -2069,7 +2263,8 @@ function updateGame(gs, keys, callbacks) {
         gs.phase = 'gameover';
         callbacks.sync(gs);
       }
-    }
+    },
+    callbacks.lostLife
   );
 
   checkCoins(gs, (pts) => {
@@ -2100,6 +2295,7 @@ function updateGame(gs, keys, callbacks) {
   const p = gs.player;
   if (p.y > H + 60) {
     gs.lives--;
+    callbacks.lostLife?.();
     scored = true;
     if (gs.lives <= 0) {
       gs.phase = 'gameover';
@@ -2113,6 +2309,10 @@ function updateGame(gs, keys, callbacks) {
       p.hasPowerup = false;
       p.shootCooldown = 0;
       gs.camera.x = Math.max(0, p.x - W / 3);
+      // Reset crumbling platforms so they reappear on respawn
+      for (const pl of gs.platforms) {
+        if (pl.crumble) { pl.crumbling = false; pl.crumbleTimer = 0; pl.broken = false; }
+      }
     }
   }
 
@@ -2123,6 +2323,18 @@ function updateGame(gs, keys, callbacks) {
 }
 
 // ─── Component ────────────────────────────────────────────────────────────────
+function SpeakerIcon({ volume }) {
+  const muted = volume === 0;
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="white" xmlns="http://www.w3.org/2000/svg">
+      <path d="M3 9v6h4l5 5V4L7 9H3z" />
+      {!muted && <path d="M14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02S15.48 8.7 14 7.97z" />}
+      {volume > 0.4 && <path d="M19 12c0-3.53-2.04-6.58-5-8.05v16.1C17 18.58 19 15.53 19 12z" />}
+      {muted && <line x1="19" y1="5" x2="5" y2="19" stroke="white" strokeWidth="2" strokeLinecap="round" />}
+    </svg>
+  );
+}
+
 export default function Game() {
   const canvasRef      = useRef(null);
   const gsRef          = useRef(null);
@@ -2134,8 +2346,22 @@ export default function Game() {
   const diffMultRef    = useRef(DIFFICULTIES[1].mult);
   const [uiPhase, setUiPhase] = useState('start');
 
+  // ── Audio ──────────────────────────────────────────────────────────────────
+  const mainAudioRef     = useRef(null);
+  const bossAudioRef     = useRef(null);
+  const lostLifeAudioRef = useRef(null);
+  const switchMusicRef   = useRef(null);   // set in audio useEffect
+  const playLostLifeRef  = useRef(null);   // set in audio useEffect
+  const prevVolumeRef    = useRef(0.7);
+  const [volume, setVolume] = useState(0.7);
+
   const syncUi = useCallback((gs) => {
     setUiPhase(gs.phase);
+    if (gs.phase === 'gameover' || gs.phase === 'win') {
+      switchMusicRef.current?.('none');
+    } else if (gs.phase === 'levelcomplete' && gs.boss) {
+      switchMusicRef.current?.('main'); // boss beaten → victory, back to main
+    }
   }, []);
 
   const startGame = useCallback(() => {
@@ -2143,6 +2369,7 @@ export default function Game() {
     menuPhaseRef.current = null;
     const gs = buildGame(0, 3, 0, false, 'fireball', diffMultRef.current);
     gsRef.current = gs;
+    switchMusicRef.current?.('main');
     syncUi(gs);
   }, [syncUi]);
 
@@ -2150,6 +2377,7 @@ export default function Game() {
     const gs = gsRef.current;
     if (!gs) return;
     gs.phase = 'playing';
+    switchMusicRef.current?.(gs.boss ? 'boss' : 'main');
     syncUi(gs);
   }, [syncUi]);
 
@@ -2158,6 +2386,7 @@ export default function Game() {
     menuPhaseRef.current = null;
     const gs = buildGame(cp.levelIdx, 3, cp.score, false, 'fireball', diffMultRef.current);
     gsRef.current = gs;
+    switchMusicRef.current?.(gs.boss ? 'boss' : 'main');
     syncUi(gs);
   }, [syncUi]);
 
@@ -2175,9 +2404,52 @@ export default function Game() {
     } else {
       const newGs = buildGame(nextIdx, gs.lives, gs.score, gs.player.hasPowerup, gs.player.powerupType, gs.diffMult);
       gsRef.current = newGs;
+      switchMusicRef.current?.(newGs.boss ? 'boss' : 'main');
       syncUi(newGs);
     }
   }, [syncUi]);
+
+  // ── Audio setup ──────────────────────────────────────────────────────────
+  useEffect(() => {
+    const main     = new Audio('/audio/main-theme.mov');
+    const boss     = new Audio('/audio/boss-fight2.mov');
+    const lostLife = new Audio('/audio/lost-life.mov');
+    main.loop  = true;
+    boss.loop  = true;
+    main.volume = boss.volume = lostLife.volume = volume;
+    mainAudioRef.current     = main;
+    bossAudioRef.current     = boss;
+    lostLifeAudioRef.current = lostLife;
+
+    switchMusicRef.current = (track) => {
+      if (track === 'main') {
+        if (!main.paused) return;
+        boss.pause(); boss.currentTime = 0;
+        main.play().catch(() => {});
+      } else if (track === 'boss') {
+        if (!boss.paused) return;
+        main.pause(); main.currentTime = 0;
+        boss.play().catch(() => {});
+      } else {
+        main.pause(); boss.pause();
+      }
+    };
+
+    playLostLifeRef.current = () => {
+      lostLife.currentTime = 0;
+      lostLife.play().catch(() => {});
+    };
+
+    return () => { main.pause(); boss.pause(); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Volume sync
+  useEffect(() => {
+    const v = volume;
+    if (mainAudioRef.current)     mainAudioRef.current.volume     = v;
+    if (bossAudioRef.current)     bossAudioRef.current.volume     = v;
+    if (lostLifeAudioRef.current) lostLifeAudioRef.current.volume = v;
+  }, [volume]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -2237,7 +2509,10 @@ export default function Game() {
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
 
-    const callbacks = { sync: (gs) => setUiPhase(gs.phase) };
+    const callbacks = {
+      sync:     (gs) => setUiPhase(gs.phase),
+      lostLife: ()   => playLostLifeRef.current?.(),
+    };
 
     function loop() {
       rafRef.current = requestAnimationFrame(loop);
@@ -2254,8 +2529,10 @@ export default function Game() {
       }
 
       if (gs.phase === 'levelintro') {
-        gs.timer++;   // keep timer ticking so the prompt pulse animates
+        gs.timer++;
         drawLevelIntro(ctx, gs);
+        // Boss countdown auto-starts when "FIGHT!" has been shown long enough
+        if (gs.boss && gs.timer >= 250) startLevel();
         return;
       }
 
@@ -2277,25 +2554,38 @@ export default function Game() {
       drawParticles(ctx, gs);
       drawHUD(ctx, gs);
 
-      // Boss intro banner
-      if (gs.boss && gs.introTimer > 0) {
-        const alpha = Math.min(1, gs.introTimer / 40);
-        ctx.fillStyle = `rgba(0,0,0,${alpha * 0.6})`;
-        ctx.fillRect(0, 0, W, H);
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
+      // Powerup pickup notification
+      if (gs.powerupMsgTimer > 0 && gs.player.hasPowerup) {
+        const pt = gs.powerupMsgTimer;
+        const fadeIn  = pt > 210 ? (240 - pt) / 30 : 1;
+        const fadeOut = pt < 60  ? pt / 60 : 1;
+        const alpha   = fadeIn * fadeOut;
+        const isShield = gs.player.powerupType === 'shield';
+        const label    = isShield ? 'Shield' : 'Fireball';
+        const color    = isShield ? '#44ccff' : '#ffee00';
         ctx.save();
-        ctx.shadowColor = '#ff2200';
-        ctx.shadowBlur = 30 * alpha;
-        ctx.font = `bold 58px "Courier New", monospace`;
-        ctx.fillStyle = `rgba(255,40,0,${alpha})`;
-        ctx.fillText('BOSS FIGHT!', W / 2, H / 2 - 30);
-        ctx.font = `18px "Courier New", monospace`;
-        ctx.fillStyle = `rgba(255,180,180,${alpha})`;
-        ctx.fillText('Stand on the ground zone · dodge the fireballs!', W / 2, H / 2 + 24);
-        ctx.restore();
-        ctx.textAlign = 'left';
+        ctx.globalAlpha  = alpha;
+        ctx.textAlign    = 'center';
+        ctx.textBaseline = 'middle';
+        // Glow backdrop
+        ctx.shadowColor = color;
+        ctx.shadowBlur  = 40;
+        ctx.font = `bold 46px "Courier New", monospace`;
+        ctx.fillStyle = color;
+        ctx.fillText(`${label} POWERUP`, W / 2, H / 2 - 18);
+        ctx.shadowBlur = 0;
+        ctx.font = `bold 18px "Courier New", monospace`;
+        ctx.fillStyle = 'rgba(255,255,255,0.9)';
+        ctx.fillText('Press  F  to activate', W / 2, H / 2 + 26);
+        ctx.textAlign    = 'left';
         ctx.textBaseline = 'alphabetic';
+        ctx.restore();
+      }
+
+      // Boss fight start: fade from black so the scene doesn't pop in cold
+      if (gs.boss && gs.introTimer > 0) {
+        ctx.fillStyle = `rgba(0,0,0,${gs.introTimer / 60})`;
+        ctx.fillRect(0, 0, W, H);
       }
 
       if (gs.phase === 'levelcomplete') {
@@ -2356,6 +2646,36 @@ export default function Game() {
           boxShadow: '0 0 40px rgba(0,150,255,0.3), 0 0 80px rgba(0,0,0,0.8)',
         }}
       />
+      <div style={{
+        position: 'absolute', top: 8, right: 8,
+        display: 'flex', alignItems: 'center', gap: 6,
+        zIndex: 10,
+      }}>
+        <input
+          type="range"
+          min="0" max="1" step="0.05"
+          value={volume}
+          onChange={e => setVolume(parseFloat(e.target.value))}
+          style={{ width: 72, accentColor: '#4488ff', cursor: 'pointer' }}
+        />
+        <button
+          onClick={() => {
+            if (volume > 0) { prevVolumeRef.current = volume; setVolume(0); }
+            else            { setVolume(prevVolumeRef.current || 0.7); }
+          }}
+          style={{
+            background: 'rgba(0,0,0,0.5)',
+            border: '1px solid rgba(255,255,255,0.2)',
+            borderRadius: '50%',
+            width: 28, height: 28,
+            cursor: 'pointer',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            padding: 0,
+          }}
+        >
+          <SpeakerIcon volume={volume} />
+        </button>
+      </div>
     </div>
   );
 }
