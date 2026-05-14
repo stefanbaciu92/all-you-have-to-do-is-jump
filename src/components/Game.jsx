@@ -6,7 +6,7 @@ const W = 800, H = 450;
 const GRAVITY = 0.336;
 const JUMP_FORCE = -7.5;
 const MAX_FALL = 8.4;
-const SPD = 2.7;
+const SPD = 1.35;
 const PW = 28, PH = 36;
 const EW = 26, EH = 30;
 const MAX_LIVES = 10;
@@ -23,10 +23,15 @@ const THEMES = [
   { ground: '#4a1800', top: '#8a3200', enemy: '#ff6600', coin: '#ffcc00', flag: '#ff4400', hill: '#220c00' },
   { ground: '#3a0e00', top: '#722800', enemy: '#ff5500', coin: '#ffbb00', flag: '#ff3300', hill: '#1a0600' },
   { ground: '#2a0800', top: '#581800', enemy: '#ff4400', coin: '#ffaa00', flag: '#ff2200', hill: '#120400' },
+  // Stage 3
+  { ground: '#1a3a00', top: '#4a9a1a', enemy: '#88cc22', coin: '#ccff44', flag: '#44ff88', hill: '#0c1e00' },
+  { ground: '#0e2e0e', top: '#3a8a1a', enemy: '#77bb22', coin: '#aaffaa', flag: '#55ff44', hill: '#071807' },
+  { ground: '#122412', top: '#2e7a12', enemy: '#66aa22', coin: '#99ff88', flag: '#44ee33', hill: '#060f06' },
+  { ground: '#0a1e0a', top: '#226622', enemy: '#55991e', coin: '#88ff66', flag: '#33dd22', hill: '#040c04' },
 ];
 
 // stageIdx = Math.floor(levelIdx / 4);  levelPosInStage = levelIdx % 4
-const STAGE_POWERUP = ['fireball', 'shield']; // indexed by stageIdx
+const STAGE_POWERUP = ['fireball', 'shield', 'fireball']; // indexed by stageIdx
 
 // ─── Difficulty ───────────────────────────────────────────────────────────────
 const DIFFICULTIES = [
@@ -103,12 +108,27 @@ function buildGame(levelIdx, lives, score, hasPowerup = false, powerupType = 'fi
       shootCooldown: 0,
       shieldTimer: 0,         // frames remaining on active shield
       shieldCooldown: 0,      // frames until shield can be reactivated
+      onVine: null,           // index into gs.vines, or null
+      vineGrabCooldown: 0,
     },
-    camera: { x: 0 },
+    worldH: ld.worldH || H,
+    camera: {
+      x: 0,
+      y: ld.isVineLevel ? Math.max(0, (ld.worldH || H) - H) : 0,
+    },
     particles: [],
     playerBullets: [],
     enemyBullets: [],
     powerups: (ld.powerups || []).map(pu => ({ ...pu, collected: false })),
+    vines: ld.vines || [],
+    wallMobs: (ld.wallMobs || []).map(wm => ({
+      x: wm.x, y: wm.y, side: wm.side || 'left',
+      w: 24, h: 24,
+      alive: true,
+      fireTimer: Math.floor(rng(200)),
+      hp: 3,
+    })),
+    isVineLevel: ld.isVineLevel || false,
     stageIdx,
     diffMult,
     timer: 0,
@@ -131,7 +151,8 @@ function buildGame(levelIdx, lives, score, hasPowerup = false, powerupType = 'fi
     boss: ld.isBoss ? {
       x: 325, y: 140,
       w: 150, h: 110,
-      hp: stageIdx === 0 ? 23 : 33, maxHp: stageIdx === 0 ? 23 : 33,
+      hp: stageIdx === 0 ? 23 : stageIdx === 1 ? 33 : 38,
+      maxHp: stageIdx === 0 ? 23 : stageIdx === 1 ? 33 : 38,
       vx: 1.0,
       floatT: 0,
       hitTimer: 0,
@@ -181,6 +202,11 @@ function spawnParticles(arr, x, y, n, color) {
   }
 }
 
+function getVineX(vine, timer) {
+  if (!vine.swinging) return vine.x;
+  return vine.x + Math.sin(timer * (vine.spd ?? 1) * 0.05) * (vine.amp ?? 0);
+}
+
 // ─── Physics ──────────────────────────────────────────────────────────────────
 function updatePlatforms(gs) {
   const t = gs.timer;
@@ -208,6 +234,7 @@ function updatePlatforms(gs) {
 }
 
 function resolvePlayer(gs) {
+  if (gs.player.onVine !== null) return; // vine physics handled in updatePlayer
   const p = gs.player;
 
   // Horizontal move + resolve
@@ -272,6 +299,54 @@ function resolvePlayer(gs) {
 
 function updatePlayer(gs, keys) {
   const p = gs.player;
+
+  // ── Vine mode ─────────────────────────────────────────────────────────────
+  if (p.onVine !== null) {
+    const vine = gs.vines[p.onVine];
+    if (!vine) {
+      p.onVine = null;
+    } else {
+      const vineX    = getVineX(vine, gs.timer);
+      const climbUp  = keys.has('ArrowUp')    || keys.has('w') || keys.has('W');
+      const climbDn  = keys.has('ArrowDown')  || keys.has('s') || keys.has('S');
+      const jumpOff  = keys.has(' ') && !gs.prevJump;
+      const goLeft   = keys.has('ArrowLeft')  || keys.has('a') || keys.has('A');
+      const goRight  = keys.has('ArrowRight') || keys.has('d') || keys.has('D');
+
+      // Track swinging vine
+      p.x  = vineX - p.w / 2;
+      p.vx = 0;
+
+      // Climb / slide
+      if      (climbUp) p.vy = -2.8;
+      else if (climbDn) p.vy =  2.8;
+      else              p.vy *= 0.75;
+
+      p.y += p.vy;
+      if (p.y < vine.y1)           { p.y = vine.y1;           p.vy = 0; }
+      if (p.y + p.h > vine.y2)     { p.y = vine.y2 - p.h;     p.vy = 0; }
+
+      // Only Space detaches from vine
+      if (jumpOff) {
+        p.onVine = null;
+        p.vineGrabCooldown = 22;
+        p.vy = JUMP_FORCE;
+        p.jumpsLeft = 1;
+        if (goLeft)  { p.vx = -SPD; p.facingRight = false; }
+        if (goRight) { p.vx =  SPD; p.facingRight = true;  }
+        spawnParticles(gs.particles, p.x + p.w / 2, p.y + p.h, 6, '#44aa33');
+      }
+
+      gs.prevJump = keys.has(' ');
+      if (p.shieldTimer   > 0) p.shieldTimer--;
+      if (p.shieldCooldown > 0) p.shieldCooldown--;
+      if (p.shootCooldown  > 0) p.shootCooldown--;
+      if (p.invincible     > 0) p.invincible--;
+      return; // skip normal physics
+    }
+  }
+  // ── Regular physics ────────────────────────────────────────────────────────
+
   const mirrored = gs.boss?.mirrorActive ?? false;
   const rawLeft  = keys.has('ArrowLeft')  || keys.has('a') || keys.has('A');
   const rawRight = keys.has('ArrowRight') || keys.has('d') || keys.has('D');
@@ -342,6 +417,24 @@ function updatePlayer(gs, keys) {
   }
 
   if (p.invincible > 0) p.invincible--;
+
+  // ── Auto-grab vines when overlapping in mid-air ──────────────────────────
+  if (p.onVine === null && p.vineGrabCooldown === 0 && !p.onGround && gs.vines.length > 0) {
+    for (let i = 0; i < gs.vines.length; i++) {
+      const vine  = gs.vines[i];
+      const vineX = getVineX(vine, gs.timer);
+      if (
+        Math.abs(p.x + p.w / 2 - vineX) < 22 &&
+        p.y + p.h > vine.y1 && p.y < vine.y2
+      ) {
+        p.onVine = i;
+        p.vx = 0;
+        p.x  = vineX - p.w / 2;
+        break;
+      }
+    }
+  }
+  if (p.vineGrabCooldown > 0) p.vineGrabCooldown--;
 }
 
 function updateEnemies(gs) {
@@ -450,7 +543,7 @@ function updateEnemyBullets(gs, callbacks) {
   for (const b of gs.enemyBullets) {
     b.x += b.vx;
     b.y += b.vy;
-    b.vy += 0.05;
+    if (!b.isArrow) b.vy += 0.05;
     b.life--;
 
     if (p.invincible === 0) {
@@ -488,7 +581,7 @@ function updateEnemyBullets(gs, callbacks) {
   }
 
   gs.enemyBullets = gs.enemyBullets.filter(
-    b => b.life > 0 && b.y < H + 40 && b.x > -40 && b.x < gs.worldW + 40
+    b => b.life > 0 && b.y < (gs.worldH || H) + 40 && b.y > -40 && b.x > -40 && b.x < gs.worldW + 40
   );
 }
 
@@ -512,10 +605,70 @@ function updatePlayerBullets(gs, addScore) {
         }
       }
     }
+
+    // Wall mob hit detection
+    for (const wm of gs.wallMobs) {
+      if (!wm.alive || b.life <= 0) continue;
+      if (b.x + b.r > wm.x - wm.w / 2 && b.x - b.r < wm.x + wm.w / 2 &&
+          b.y + b.r > wm.y - wm.h / 2 && b.y - b.r < wm.y + wm.h / 2) {
+        b.life = 0;
+        wm.hp--;
+        spawnParticles(gs.particles, b.x, b.y, 8, '#88ff44');
+        if (wm.hp <= 0) {
+          wm.alive = false;
+          spawnParticles(gs.particles, wm.x, wm.y, 14, '#44ff88');
+          addScore(150);
+        }
+      }
+    }
   }
   gs.playerBullets = gs.playerBullets.filter(
     b => b.life > 0 && b.x > -20 && b.x < gs.worldW + 20
   );
+}
+
+function updateWallMobs(gs) {
+  const p = gs.player;
+  const interval = Math.round(200 / gs.diffMult);
+
+  for (const wm of gs.wallMobs) {
+    if (!wm.alive) continue;
+
+    if (gs.isVineLevel) {
+      const screenY = wm.y - (gs.camera.y ?? 0);
+      if (screenY < -120 || screenY > H + 120) continue;
+    } else {
+      const screenX = wm.x - gs.camera.x;
+      if (screenX < -120 || screenX > W + 120) continue;
+    }
+
+    wm.fireTimer++;
+    if (wm.fireTimer >= interval) {
+      wm.fireTimer = 0;
+      const dx = p.x + PW / 2 - wm.x;
+      const dy = p.y + PH / 2 - wm.y;
+      const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+      if (gs.isVineLevel) {
+        // Archer shoots an arrow aimed at player
+        const spd = 3.2 * gs.diffMult;
+        gs.enemyBullets.push({
+          x: wm.x, y: wm.y,
+          vx: (dx / dist) * spd,
+          vy: (dy / dist) * spd,
+          r: 5, life: 340,
+          isArrow: true,
+        });
+      } else {
+        const spd = 3.0 * gs.diffMult;
+        gs.enemyBullets.push({
+          x: wm.x, y: wm.y,
+          vx: (dx / dist) * spd,
+          vy: (dy / dist) * spd,
+          r: 7, life: 320,
+        });
+      }
+    }
+  }
 }
 
 function checkPowerups(gs) {
@@ -546,9 +699,16 @@ function updateParticles(gs) {
 }
 
 function updateCamera(gs) {
-  const target = gs.player.x - W / 3;
-  gs.camera.x += (target - gs.camera.x) * 0.1;
-  gs.camera.x = clamp(gs.camera.x, 0, gs.worldW - W);
+  if (gs.isVineLevel) {
+    const targetY = gs.player.y - H * 0.6;
+    gs.camera.y = (gs.camera.y ?? 0) + (targetY - (gs.camera.y ?? 0)) * 0.1;
+    gs.camera.y = clamp(gs.camera.y, 0, (gs.worldH || H) - H);
+    gs.camera.x = 0;
+  } else {
+    const target = gs.player.x - W / 3;
+    gs.camera.x += (target - gs.camera.x) * 0.1;
+    gs.camera.x = clamp(gs.camera.x, 0, gs.worldW - W);
+  }
 }
 
 // ─── Boss ─────────────────────────────────────────────────────────────────────
@@ -840,7 +1000,63 @@ function drawRound(ctx, x, y, w, h, r) {
   ctx.fill();
 }
 
+function drawDaytimeBackground(ctx, gs) {
+  const { bg1, bg2 } = gs;
+  const cameraY = gs.camera.y ?? 0;
+  const t = gs.timer;
+
+  // Sky gradient
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, bg1);
+  grad.addColorStop(1, bg2);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Sun (top-right, slight parallax so it barely shifts as you climb)
+  const sunY = 58 - cameraY * 0.04;
+  if (sunY > -80 && sunY < H + 40) {
+    ctx.save();
+    ctx.shadowColor = '#ffe866';
+    ctx.shadowBlur = 42;
+    ctx.fillStyle = '#ffe840';
+    ctx.beginPath(); ctx.arc(690, sunY, 32, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 0.28;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(690, sunY, 52, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  // Clouds — slow vertical parallax so they drift into view as you climb
+  const cloudDefs = [
+    { x:  70, y:  50, w: 120 },
+    { x: 290, y:  22, w:  90 },
+    { x: 500, y:  75, w: 140 },
+    { x: 155, y: 185, w: 100 },
+    { x: 430, y: 160, w: 110 },
+    { x: 620, y: 230, w:  85 },
+    { x:  80, y: 310, w:  95 },
+    { x: 360, y: 290, w: 120 },
+    { x: 560, y: 350, w: 100 },
+  ];
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
+  for (const c of cloudDefs) {
+    const drift = Math.sin(t * 0.002 + c.x * 0.01) * 8;
+    const cy2 = c.y - cameraY * 0.28 + drift;
+    if (cy2 + 40 < -10 || cy2 > H + 10) continue;
+    ctx.beginPath();
+    ctx.ellipse(c.x,           cy2,       c.w * 0.48, 20, 0, 0, Math.PI * 2);
+    ctx.ellipse(c.x - c.w * 0.24, cy2 + 6,  c.w * 0.32, 15, 0, 0, Math.PI * 2);
+    ctx.ellipse(c.x + c.w * 0.26, cy2 + 7,  c.w * 0.28, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
 function drawBackground(ctx, gs) {
+  if (gs.isVineLevel) {
+    drawDaytimeBackground(ctx, gs);
+    return;
+  }
+
   const { bg1, bg2, camera, stars, hills, levelIdx } = gs;
   const theme = THEMES[levelIdx];
   const cx = camera.x;
@@ -947,6 +1163,356 @@ function drawCrumblePlatform(ctx, sx, p, diffMult, timer) {
     ctx.fillRect(dx, dy - 6, p.w * frac, 4);
   }
 
+  ctx.restore();
+}
+
+function drawVines(ctx, gs) {
+  const cx = gs.camera.x;
+  const t  = gs.timer;
+
+  for (const vine of gs.vines) {
+    const vineX = getVineX(vine, t);
+    const sx    = vineX - cx;
+    if (sx < -30 || sx > W + 30) continue;
+    if (gs.isVineLevel) {
+      const cy2 = gs.camera.y ?? 0;
+      if (vine.y2 < cy2 - 50 || vine.y1 > cy2 + H + 50) continue;
+    }
+
+    // Rope shadow
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0,0,0,0.3)';
+    ctx.lineWidth = 9;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(sx + 2, vine.y1);
+    ctx.lineTo(sx + 2, vine.y2);
+    ctx.stroke();
+
+    // Main rope
+    ctx.strokeStyle = '#2e7720';
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(sx, vine.y1);
+    ctx.lineTo(sx, vine.y2);
+    ctx.stroke();
+
+    // Highlight strand
+    ctx.strokeStyle = '#5aaa44';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(sx - 1, vine.y1);
+    ctx.lineTo(sx - 1, vine.y2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Leaves at regular intervals
+    ctx.save();
+    ctx.fillStyle = '#38991a';
+    const spacing = 38;
+    for (let ly = vine.y1 + 18; ly < vine.y2 - 8; ly += spacing) {
+      const side = ((ly - vine.y1) / spacing | 0) % 2 === 0 ? -1 : 1;
+      ctx.beginPath();
+      ctx.ellipse(sx + side * 9, ly, 8, 4, side * -0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Top anchor dot
+    ctx.fillStyle = '#1a5510';
+    ctx.beginPath();
+    ctx.arc(sx, vine.y1, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Swinging glow hint
+    if (vine.swinging) {
+      ctx.save();
+      ctx.globalAlpha = 0.18;
+      ctx.strokeStyle = '#88ffaa';
+      ctx.lineWidth = 14;
+      ctx.beginPath();
+      ctx.moveTo(sx, vine.y1 + 10);
+      ctx.lineTo(sx, vine.y1 + 60);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.restore();
+    }
+  }
+}
+
+function drawWallMobs(ctx, gs) {
+  const cx     = gs.camera.x;
+  const cameraY = gs.camera.y ?? 0;
+  const t      = gs.timer;
+
+  for (const wm of gs.wallMobs) {
+    if (!wm.alive) continue;
+    const sx = wm.x - cx;
+
+    if (gs.isVineLevel) {
+      const screenY = wm.y - cameraY;
+      if (screenY < -60 || screenY > H + 60) continue;
+    } else {
+      if (sx < -40 || sx > W + 40) continue;
+    }
+
+    const bob = Math.sin(t * 0.07 + wm.x * 0.01) * 2;
+    const sy  = wm.y + bob;
+
+    ctx.save();
+
+    if (gs.isVineLevel) {
+      // ── Archer on wall ──────────────────────────────────────────────────
+      const facingRight = wm.side === 'left';
+      const f = facingRight ? 1 : -1;
+
+      // Legs
+      ctx.fillStyle = '#332010';
+      ctx.fillRect(sx - 5, sy - 2, 4, 10);
+      ctx.fillRect(sx + 1,  sy - 2, 4, 10);
+
+      // Torso
+      ctx.fillStyle = '#4a2c0a';
+      ctx.fillRect(sx - 6, sy - 18, 12, 16);
+
+      // Arm holding bow
+      ctx.strokeStyle = '#5a3a14';
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(sx + f * 2, sy - 12);
+      ctx.lineTo(sx + f * 16, sy - 9);
+      ctx.stroke();
+
+      // Bow curve
+      const bowCx = sx + f * 18;
+      ctx.strokeStyle = '#8b5a2b';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(bowCx, sy - 9, 14, -Math.PI * 0.65, Math.PI * 0.65, f < 0);
+      ctx.stroke();
+
+      // Bowstring
+      ctx.strokeStyle = '#d4c090';
+      ctx.lineWidth = 1;
+      const strAng = Math.PI * 0.65;
+      const strX = bowCx + f * 14 * Math.cos(strAng);
+      ctx.beginPath();
+      ctx.moveTo(strX, sy - 9 - 14 * Math.sin(strAng));
+      ctx.lineTo(sx + f * 12, sy - 9);
+      ctx.lineTo(strX, sy - 9 + 14 * Math.sin(strAng));
+      ctx.stroke();
+
+      // Nocked arrow
+      ctx.strokeStyle = '#cc8833';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(sx + f * 12, sy - 9);
+      ctx.lineTo(sx + f * 28, sy - 9);
+      ctx.stroke();
+      ctx.fillStyle = '#999';
+      ctx.beginPath();
+      ctx.moveTo(sx + f * 28, sy - 9);
+      ctx.lineTo(sx + f * 22, sy - 12);
+      ctx.lineTo(sx + f * 22, sy - 6);
+      ctx.closePath();
+      ctx.fill();
+
+      // Head
+      ctx.fillStyle = '#c89060';
+      ctx.beginPath();
+      ctx.arc(sx + f * 2, sy - 24, 7, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Helmet
+      ctx.fillStyle = '#55440a';
+      ctx.beginPath();
+      ctx.ellipse(sx + f * 2, sy - 29, 7.5, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Eye
+      ctx.fillStyle = '#222';
+      ctx.beginPath();
+      ctx.arc(sx + f * 4, sy - 25, 2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // HP pips
+      if (wm.hp < 3) {
+        for (let i = 0; i < 3; i++) {
+          ctx.fillStyle = i < wm.hp ? '#88ff44' : '#333';
+          ctx.beginPath(); ctx.arc(sx - 8 + i * 8, sy - 38, 3, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    } else {
+      // ── Original spiked blob ────────────────────────────────────────────
+      ctx.shadowColor = '#88cc22';
+      ctx.shadowBlur  = 10;
+      ctx.fillStyle   = '#446622';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 12, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#55881a';
+      for (let i = 0; i < 6; i++) {
+        const angle = (i / 6) * Math.PI * 2 - Math.PI / 2;
+        const px2 = sx + Math.cos(angle) * 17;
+        const py2 = sy + Math.sin(angle) * 17;
+        ctx.beginPath();
+        ctx.arc(px2, py2, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const pdx = gs.player.x + PW / 2 - wm.x;
+      const pdy = gs.player.y + PH / 2 - wm.y;
+      const pdist = Math.sqrt(pdx * pdx + pdy * pdy) || 1;
+      const ex = (pdx / pdist) * 3;
+      const ey = (pdy / pdist) * 3;
+
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#ccff44';
+      ctx.beginPath(); ctx.arc(sx - 4 + ex, sy - 2 + ey, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(sx + 4 + ex, sy - 2 + ey, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#112200';
+      ctx.beginPath(); ctx.arc(sx - 4 + ex, sy - 2 + ey, 2, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(sx + 4 + ex, sy - 2 + ey, 2, 0, Math.PI * 2); ctx.fill();
+
+      if (wm.hp < 3) {
+        for (let i = 0; i < 3; i++) {
+          ctx.fillStyle = i < wm.hp ? '#88ff44' : '#333';
+          ctx.beginPath(); ctx.arc(sx - 8 + i * 8, sy - 18, 3, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    }
+
+    ctx.restore();
+  }
+}
+
+function drawDragonBoss(ctx, bx, by, bw, bh, flashing, b, t) {
+  const cx = bx + bw / 2;
+
+  // Ground shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  ctx.beginPath();
+  ctx.ellipse(cx, BOSS_GROUND_Y + 6, bw / 2 - 8, 10, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Berserk glow aura
+  if (b.hp <= Math.ceil(b.maxHp * 0.25)) {
+    const pulse = 0.3 + Math.sin(t * 0.15) * 0.2;
+    ctx.save();
+    ctx.shadowColor = '#44ffaa'; ctx.shadowBlur = 40;
+    ctx.fillStyle   = `rgba(50,220,100,${pulse * 0.22})`;
+    drawRound(ctx, bx - 14, by - 14, bw + 28, bh + 28, 20);
+    ctx.restore();
+  }
+
+  // Wings (behind body)
+  const wingFlap = Math.sin(t * 0.08) * 15;
+  ctx.save();
+  ctx.fillStyle = flashing ? '#aaaaaa' : '#1a5522';
+  // Left wing
+  ctx.beginPath();
+  ctx.moveTo(cx - 30, by + 30);
+  ctx.quadraticCurveTo(bx - 55, by - 10 + wingFlap, bx - 35, by + bh - 10);
+  ctx.quadraticCurveTo(bx - 20, by + bh + 10, cx - 30, by + 30);
+  ctx.fill();
+  // Right wing
+  ctx.beginPath();
+  ctx.moveTo(cx + 30, by + 30);
+  ctx.quadraticCurveTo(bx + bw + 55, by - 10 + wingFlap, bx + bw + 35, by + bh - 10);
+  ctx.quadraticCurveTo(bx + bw + 20, by + bh + 10, cx + 30, by + 30);
+  ctx.fill();
+  // Wing membrane lines
+  ctx.strokeStyle = flashing ? '#cccccc' : '#2a7733';
+  ctx.lineWidth = 1.5;
+  for (let i = 1; i <= 3; i++) {
+    ctx.beginPath();
+    ctx.moveTo(cx - 30, by + 30);
+    ctx.quadraticCurveTo(bx - 55 + i * 8, by - 10 + wingFlap + i * 5, bx - 35 + i * 6, by + bh - 10);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx + 30, by + 30);
+    ctx.quadraticCurveTo(bx + bw + 55 - i * 8, by - 10 + wingFlap + i * 5, bx + bw + 35 - i * 6, by + bh - 10);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Body — scaled elongated shape
+  ctx.save();
+  ctx.fillStyle = flashing ? '#ffffff' : '#227744';
+  drawRound(ctx, bx + 10, by + 20, bw - 20, bh - 20, 12);
+
+  // Belly scales (lighter)
+  ctx.fillStyle = flashing ? '#eeeeee' : '#3aaa66';
+  drawRound(ctx, bx + 28, by + 38, bw - 56, bh - 52, 10);
+  ctx.restore();
+
+  // Back spine ridge
+  ctx.save();
+  ctx.fillStyle = flashing ? '#cccccc' : '#115533';
+  for (let i = 0; i < 5; i++) {
+    const sx2 = bx + 22 + i * ((bw - 44) / 4);
+    const h2  = 12 - i * 1.5;
+    ctx.beginPath();
+    ctx.moveTo(sx2, by + 20);
+    ctx.lineTo(sx2 - 5, by + 20 + h2);
+    ctx.lineTo(sx2 + 5, by + 20 + h2);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Head
+  ctx.save();
+  ctx.fillStyle = flashing ? '#ffffff' : '#1e6a3a';
+  ctx.beginPath();
+  ctx.ellipse(cx, by + 22, 26, 22, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Snout
+  ctx.fillStyle = flashing ? '#eeeeee' : '#2a8a50';
+  ctx.beginPath();
+  ctx.ellipse(cx, by + 32, 18, 13, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Nostrils
+  ctx.fillStyle = flashing ? '#aaaaaa' : '#114422';
+  ctx.beginPath(); ctx.arc(cx - 6, by + 36, 3, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx + 6, by + 36, 3, 0, Math.PI * 2); ctx.fill();
+
+  // Eyes — glowing teal
+  ctx.shadowColor = '#00ffaa'; ctx.shadowBlur = 14;
+  ctx.fillStyle   = flashing ? '#ffffff' : '#00ffcc';
+  ctx.beginPath(); ctx.ellipse(cx - 12, by + 18, 8, 7, -0.2, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(cx + 12, by + 18, 8, 7, 0.2, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur  = 0;
+  ctx.fillStyle   = '#002211';
+  ctx.beginPath(); ctx.arc(cx - 12, by + 18, 3, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx + 12, by + 18, 3, 0, Math.PI * 2); ctx.fill();
+
+  // Horns
+  ctx.fillStyle = flashing ? '#cccccc' : '#0d4422';
+  ctx.beginPath(); ctx.moveTo(cx - 14, by + 6); ctx.lineTo(cx - 22, by - 20); ctx.lineTo(cx - 6, by + 4); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(cx + 14, by + 6); ctx.lineTo(cx + 22, by - 20); ctx.lineTo(cx + 6, by + 4); ctx.fill();
+  ctx.restore();
+
+  // Tail
+  ctx.save();
+  const tailWag = Math.sin(t * 0.05) * 12;
+  ctx.strokeStyle = flashing ? '#cccccc' : '#227744';
+  ctx.lineWidth = 14;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(bx + bw - 14, by + bh - 10);
+  ctx.quadraticCurveTo(bx + bw + 20, by + bh + tailWag, bx + bw + 38, by + bh - 5);
+  ctx.stroke();
+  // Tail tip
+  ctx.fillStyle = flashing ? '#aaaaaa' : '#115533';
+  ctx.beginPath();
+  ctx.moveTo(bx + bw + 38, by + bh - 5);
+  ctx.lineTo(bx + bw + 52, by + bh - 18 + tailWag * 0.5);
+  ctx.lineTo(bx + bw + 42, by + bh + 2);
+  ctx.fill();
   ctx.restore();
 }
 
@@ -1212,13 +1778,49 @@ function drawEnemyBullets(ctx, gs) {
   for (const b of gs.enemyBullets) {
     const sx = b.x - cx;
     ctx.save();
-    ctx.shadowColor = '#ff4400';
-    ctx.shadowBlur  = 14;
-    ctx.fillStyle   = '#ff6600';
-    ctx.beginPath(); ctx.arc(sx, b.y, b.r, 0, Math.PI * 2); ctx.fill();
-    ctx.shadowBlur  = 0;
-    ctx.fillStyle   = '#ffee44';
-    ctx.beginPath(); ctx.arc(sx, b.y, b.r * 0.42, 0, Math.PI * 2); ctx.fill();
+    if (b.isArrow) {
+      const angle = Math.atan2(b.vy, b.vx);
+      const len   = 24;
+      // Shaft
+      ctx.strokeStyle = '#cc8833';
+      ctx.lineWidth   = 2.5;
+      ctx.lineCap     = 'round';
+      ctx.beginPath();
+      ctx.moveTo(sx - Math.cos(angle) * len * 0.7, b.y - Math.sin(angle) * len * 0.7);
+      ctx.lineTo(sx, b.y);
+      ctx.stroke();
+      // Arrowhead
+      ctx.save();
+      ctx.translate(sx + Math.cos(angle) * len * 0.3, b.y + Math.sin(angle) * len * 0.3);
+      ctx.rotate(angle);
+      ctx.fillStyle = '#aaaaaa';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(-9, -3.5);
+      ctx.lineTo(-9,  3.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      // Fletching
+      ctx.strokeStyle = 'rgba(180,80,40,0.8)';
+      ctx.lineWidth   = 1.5;
+      const tx = sx - Math.cos(angle) * len * 0.7;
+      const ty = b.y - Math.sin(angle) * len * 0.7;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx - Math.sin(angle) * 6, ty + Math.cos(angle) * 6);
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx + Math.sin(angle) * 6, ty - Math.cos(angle) * 6);
+      ctx.stroke();
+    } else {
+      ctx.shadowColor = '#ff4400';
+      ctx.shadowBlur  = 14;
+      ctx.fillStyle   = '#ff6600';
+      ctx.beginPath(); ctx.arc(sx, b.y, b.r, 0, Math.PI * 2); ctx.fill();
+      ctx.shadowBlur  = 0;
+      ctx.fillStyle   = '#ffee44';
+      ctx.beginPath(); ctx.arc(sx, b.y, b.r * 0.42, 0, Math.PI * 2); ctx.fill();
+    }
     ctx.restore();
   }
 }
@@ -1613,7 +2215,9 @@ function drawBoss(ctx, gs) {
   }
 
   // ── Boss body ─────────────────────────────────────────────────────────────
-  if (b.stageIdx >= 1) {
+  if (b.stageIdx === 2) {
+    drawDragonBoss(ctx, bx, by, b.w, b.h, flashing, b, t);
+  } else if (b.stageIdx >= 1) {
     drawWizardBoss(ctx, bx, by, b.w, b.h, flashing, b, t);
   } else {
     // Stage 1 — Shadow Lord (demon)
@@ -1883,7 +2487,16 @@ function drawHUD(ctx, gs) {
   } else {
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'center';
-    ctx.fillText(`Level ${gs.levelIdx + 1}: ${gs.name}`, W / 2, 19);
+    const levelLabel = `Level ${gs.levelIdx + 1}: ${gs.name}`;
+    ctx.fillText(levelLabel, W / 2, 19);
+    // Subtle underline to hint it's clickable
+    const labelW = ctx.measureText(levelLabel).width;
+    ctx.strokeStyle = 'rgba(120,180,255,0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(W / 2 - labelW / 2, 27);
+    ctx.lineTo(W / 2 + labelW / 2, 27);
+    ctx.stroke();
   }
 
   // Score & coins
@@ -2171,6 +2784,112 @@ function drawDifficultyScreen(ctx, selected, t) {
   ctx.textBaseline = 'alphabetic';
 }
 
+function drawLevelPicker(ctx, currentLevelIdx) {
+  const panelW = 320;
+  const panelH = H - 60;
+  const px = W / 2 - panelW / 2;
+  const py = 30;
+
+  // Background panel
+  ctx.fillStyle = 'rgba(0,0,0,0.88)';
+  ctx.beginPath();
+  ctx.roundRect(px, py, panelW, panelH, 8);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(100,180,255,0.4)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.textAlign    = 'center';
+  ctx.textBaseline = 'top';
+  ctx.font = 'bold 13px "Courier New", monospace';
+  ctx.fillStyle = '#aaccff';
+  ctx.fillText('— LEVEL SELECT —', W / 2, py + 12);
+  ctx.font = '10px "Courier New", monospace';
+  ctx.fillStyle = 'rgba(180,180,180,0.55)';
+  ctx.fillText('testing mode · click any level', W / 2, py + 28);
+
+  const stageNames = ['Stage 1 · Shadow', 'Stage 2 · Inferno', 'Stage 3 · Wind'];
+  const stageColors = ['#cc6644', '#ff8833', '#44cc88'];
+
+  let rowY = py + 46;
+  const rowH = 22;
+  const rowPad = 4;
+
+  for (let si = 0; si < 3; si++) {
+    // Stage header
+    ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.fillStyle = stageColors[si];
+    ctx.textAlign = 'left';
+    ctx.fillText(stageNames[si], px + 14, rowY + 4);
+    rowY += 18;
+
+    for (let li = 0; li < 4; li++) {
+      const idx  = si * 4 + li;
+      if (idx >= LEVELS.length) continue;
+      const ld   = LEVELS[idx];
+      const isCurrent = idx === currentLevelIdx;
+      const isBoss = idx % 4 === 3;
+
+      // Row highlight
+      if (isCurrent) {
+        ctx.fillStyle = 'rgba(100,200,255,0.15)';
+        ctx.fillRect(px + 8, rowY, panelW - 16, rowH);
+      }
+
+      // Level name
+      ctx.font = isBoss
+        ? `bold 11px "Courier New", monospace`
+        : `11px "Courier New", monospace`;
+      ctx.fillStyle = isCurrent
+        ? '#ffffff'
+        : isBoss
+          ? stageColors[si]
+          : 'rgba(200,220,240,0.75)';
+      ctx.textAlign = 'left';
+      const prefix = isBoss ? '⚔ ' : `L${li + 1} `;
+      ctx.fillText(`${prefix}${ld.name}`, px + 22, rowY + (rowH - 11) / 2);
+
+      if (isCurrent) {
+        ctx.textAlign = 'right';
+        ctx.font = '9px "Courier New", monospace';
+        ctx.fillStyle = '#88aacc';
+        ctx.fillText('◀ here', px + panelW - 10, rowY + (rowH - 9) / 2);
+      }
+
+      rowY += rowH + rowPad;
+    }
+    rowY += 4;
+  }
+
+  ctx.textAlign    = 'left';
+  ctx.textBaseline = 'alphabetic';
+}
+
+function startLevelPicker_hitTest(clickX, clickY) {
+  const panelW = 320;
+  const panelH = H - 60;
+  const px = W / 2 - panelW / 2;
+  const py = 30;
+
+  if (clickX < px || clickX > px + panelW || clickY < py || clickY > py + panelH) return -1;
+
+  let rowY = py + 46 + 18; // first level row, after stage header
+  const rowH = 22;
+  const rowPad = 4;
+
+  for (let si = 0; si < 3; si++) {
+    for (let li = 0; li < 4; li++) {
+      const idx = si * 4 + li;
+      if (idx >= LEVELS.length) continue;
+
+      if (clickY >= rowY && clickY <= rowY + rowH) return idx;
+      rowY += rowH + rowPad;
+    }
+    rowY += 4 + 18; // gap between stages + next stage header
+  }
+  return -1;
+}
+
 function drawStartScreen(ctx) {
   const t = Date.now() / 16.67; // approx frame counter at 60fps
 
@@ -2274,6 +2993,7 @@ function updateGame(gs, keys, callbacks) {
 
   checkPowerups(gs);
   updatePlayerBullets(gs, (pts) => { gs.score += pts; scored = true; });
+  updateWallMobs(gs);
   updateEnemyBullets(gs, callbacks);
 
   if (gs.boss) {
@@ -2291,9 +3011,9 @@ function updateGame(gs, keys, callbacks) {
     }
   }
 
-  // Fell off screen
+  // Fell off screen (or off the bottom of a vine world)
   const p = gs.player;
-  if (p.y > H + 60) {
+  if (p.y > (gs.worldH || H) + 60) {
     gs.lives--;
     callbacks.lostLife?.();
     scored = true;
@@ -2308,7 +3028,13 @@ function updateGame(gs, keys, callbacks) {
       p.invincible = 90;
       p.hasPowerup = false;
       p.shootCooldown = 0;
-      gs.camera.x = Math.max(0, p.x - W / 3);
+      p.onVine = null;
+      p.vineGrabCooldown = 30;
+      if (gs.isVineLevel) {
+        gs.camera.y = Math.max(0, (gs.worldH || H) - H);
+      } else {
+        gs.camera.x = Math.max(0, p.x - W / 3);
+      }
       // Reset crumbling platforms so they reappear on respawn
       for (const pl of gs.platforms) {
         if (pl.crumble) { pl.crumbling = false; pl.crumbleTimer = 0; pl.broken = false; }
@@ -2336,14 +3062,15 @@ function SpeakerIcon({ volume }) {
 }
 
 export default function Game() {
-  const canvasRef      = useRef(null);
-  const gsRef          = useRef(null);
-  const keysRef        = useRef(new Set());
-  const rafRef         = useRef(null);
-  const checkpointRef  = useRef({ levelIdx: 0, score: 0 });
-  const menuPhaseRef   = useRef('start');   // 'start' | 'difficulty' | null
-  const diffIdxRef     = useRef(1);         // 0=Easy 1=Medium 2=Hard (default Medium)
-  const diffMultRef    = useRef(DIFFICULTIES[1].mult);
+  const canvasRef          = useRef(null);
+  const gsRef              = useRef(null);
+  const keysRef            = useRef(new Set());
+  const rafRef             = useRef(null);
+  const checkpointRef      = useRef({ levelIdx: 0, score: 0 });
+  const menuPhaseRef       = useRef('start');   // 'start' | 'difficulty' | null
+  const diffIdxRef         = useRef(1);         // 0=Easy 1=Medium 2=Hard (default Medium)
+  const diffMultRef        = useRef(DIFFICULTIES[1].mult);
+  const showLevelPickerRef = useRef(false);
   const [uiPhase, setUiPhase] = useState('start');
 
   // ── Audio ──────────────────────────────────────────────────────────────────
@@ -2475,6 +3202,10 @@ export default function Game() {
         }
       }
 
+      if (e.key === 'Escape') {
+        showLevelPickerRef.current = false;
+      }
+
       if (e.key === ' ' || e.key === 'Enter') {
         if (menuPhase === 'start') {
           menuPhaseRef.current = 'difficulty';
@@ -2505,6 +3236,43 @@ export default function Game() {
       }
     };
     const onKeyUp = (e) => keysRef.current.delete(e.key);
+
+    const onCanvasClick = (e) => {
+      const rect   = canvas.getBoundingClientRect();
+      const scaleX = W / rect.width;
+      const scaleY = H / rect.height;
+      const cx = (e.clientX - rect.left) * scaleX;
+      const cy = (e.clientY - rect.top)  * scaleY;
+
+      const gs = gsRef.current;
+      if (!gs || gs.phase !== 'playing' || gs.boss) return;
+
+      // Level picker open: check if a level row was clicked
+      if (showLevelPickerRef.current) {
+        const picked = startLevelPicker_hitTest(cx, cy);
+        showLevelPickerRef.current = false;
+        if (picked >= 0 && picked < LEVELS.length) {
+          const stageIdx = Math.floor(picked / 4);
+          const newGs = buildGame(
+            picked, 3, 0, false,
+            STAGE_POWERUP[stageIdx] ?? 'fireball',
+            diffMultRef.current
+          );
+          gsRef.current = newGs;
+          newGs.phase = 'playing';
+          switchMusicRef.current?.(newGs.boss ? 'boss' : 'main');
+        }
+        return;
+      }
+
+      // Click on level name area in HUD → open picker
+      const labelApproxW = 200;
+      if (cy < 36 && cx > W / 2 - labelApproxW / 2 && cx < W / 2 + labelApproxW / 2) {
+        showLevelPickerRef.current = true;
+      }
+    };
+
+    canvas.addEventListener('click', onCanvasClick);
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -2542,17 +3310,34 @@ export default function Game() {
 
       // Render
       drawBackground(ctx, gs);
+
+      // For vine levels: translate vertically so all world-y coords map to screen
+      if (gs.isVineLevel) {
+        ctx.save();
+        ctx.translate(0, -Math.round(gs.camera.y ?? 0));
+      }
+
+      drawVines(ctx, gs);
       drawPlatforms(ctx, gs);
       if (!gs.boss) drawGoal(ctx, gs);   // no flag on boss level
       drawCoins(ctx, gs);
       drawPowerups(ctx, gs);
+      drawWallMobs(ctx, gs);
       drawEnemies(ctx, gs);
       drawEnemyBullets(ctx, gs);
       drawPlayerBullets(ctx, gs);
       if (gs.boss) { drawBossWalls(ctx, gs); drawBoss(ctx, gs); }
       drawPlayer(ctx, gs);
       drawParticles(ctx, gs);
+
+      if (gs.isVineLevel) ctx.restore();
+
       drawHUD(ctx, gs);
+
+      // Level picker overlay (testing feature)
+      if (showLevelPickerRef.current && gs.phase === 'playing' && !gs.boss) {
+        drawLevelPicker(ctx, gs.levelIdx);
+      }
 
       // Powerup pickup notification
       if (gs.powerupMsgTimer > 0 && gs.player.hasPowerup) {
@@ -2631,6 +3416,7 @@ export default function Game() {
       cancelAnimationFrame(rafRef.current);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      canvas.removeEventListener('click', onCanvasClick);
     };
   }, [startGame, startLevel, nextLevel, continueFromCheckpoint]);
 

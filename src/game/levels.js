@@ -351,4 +351,165 @@ export const LEVELS = [
     start: { x: 50, y: 382 },
     goal:  { x: 400, y: 418 },
   },
+
+  // ── Stage 3 ─────────────────────────────────────────────────────────────────
+  // Wind/Vine theme — vertical world. SPD=1.35, so safe horizontal gap = ~65 px
+  // (reach ≈ 60 px + 22 px auto-grab). Double-jump reaches ~100 px.
+  // Swinging vines extend reach further. Side platforms off the main path.
+  {
+    name: 'Canopy Run',
+    bg1: '#5ba8d4', bg2: '#c4e8f5',
+    worldW: 800,
+    worldH: 2400,
+    isVineLevel: true,
+    platforms: [
+      { x:  80, y: 2370, w: 220, h: 30 }, // start ledge
+      { x: 430, y: 1590, w: 120, h: 18 }, // side platform — swing from vine 3
+      { x: 110, y:  760, w: 120, h: 18 }, // side platform — swing from vine 6
+      { x: 250, y:   28, w: 180, h: 22 }, // goal ledge
+    ],
+    // dx ≈ 65-70 px between consecutive vines (safe at SPD 1.35).
+    // vine 3 and vine 6 are swinging so player can reach the side platforms.
+    // vine 7→vine 8 has a 90 px vertical gap — needs double jump.
+    vines: [
+      { x: 210, y1: 2060, y2: 2400 },                                        // vine 1 static
+      { x: 280, y1: 1760, y2: 2080 },                                        // dx=70, overlap 20
+      { x: 350, y1: 1450, y2: 1780, swinging: true, amp: 80, spd: 0.85 },   // swinging → apex 430
+      { x: 280, y1: 1140, y2: 1470 },                                        // dx=70
+      { x: 210, y1:  830, y2: 1160 },                                        // dx=70
+      { x: 285, y1:  520, y2:  850, swinging: true, amp: 75, spd: 0.9  },   // swinging → apex 210 or 360
+      { x: 355, y1:  210, y2:  540 },                                        // dx=70
+      { x: 280, y1:   28, y2:  120 },                                        // GAP=90 px → double jump!
+    ],
+    wallMobs: [],
+    enemies: [],
+    coins: [
+      { x: 210, y: 2230 }, { x: 280, y: 1930 }, { x: 350, y: 1620 },
+      { x: 490, y: 1590 }, // platform coins
+      { x: 280, y: 1310 }, { x: 210, y: 1000 },
+      { x: 160, y:  760 }, { x: 230, y:  760 }, // platform coins
+      { x: 285, y:  690 }, { x: 355, y:  380 }, { x: 280, y:  100 },
+    ],
+    start: { x: 120, y: 2355 },
+    goal:  { x: 310, y:   28 },
+  },
+
+  {
+    name: 'Storm Winds',
+    bg1: '#4a9ecb', bg2: '#b8e0f0',
+    worldW: 800,
+    worldH: 2800,
+    isVineLevel: true,
+    platforms: [
+      { x:  80, y: 2770, w: 220, h: 30 }, // start
+      { x: 530, y: 2280, w: 120, h: 18 }, // side platform — swing from vine 2
+      { x: 100, y: 1660, w: 120, h: 18 }, // side platform — swing from vine 4
+      { x: 550, y:  820, w: 120, h: 18 }, // side platform — swing from vine 6
+      { x: 240, y:   28, w: 200, h: 22 }, // goal
+    ],
+    vines: [
+      { x: 210, y1: 2460, y2: 2800 },                                        // vine 1 static
+      { x: 280, y1: 2130, y2: 2480, swinging: true, amp: 80, spd: 0.85 },   // swinging → apex 360 or 200
+      { x: 350, y1: 1800, y2: 2150, swinging: true, amp: 70, spd: 0.9  },   // swinging → apex 420 or 280
+      { x: 280, y1: 1470, y2: 1820, swinging: true, amp: 80, spd: 0.95 },   // swinging → apex 200 or 360
+      { x: 210, y1: 1140, y2: 1490 },                                        // static rest
+      { x: 280, y1:  810, y2: 1160, swinging: true, amp: 85, spd: 1.0  },   // swinging → apex 365 or 195
+      { x: 350, y1:  480, y2:  830 },                                        // static
+      { x: 280, y1:  150, y2:  500, swinging: true, amp: 65, spd: 0.9  },   // swinging → apex 345 or 215
+      { x: 210, y1:   28, y2:  170 },                                        // GAP=80 px → double jump
+    ],
+    wallMobs: [
+      { x:  18, y: 2200, side: 'left'  },
+      { x: 782, y: 1700, side: 'right' },
+      { x:  18, y: 1200, side: 'left'  },
+      { x: 782, y:  700, side: 'right' },
+    ],
+    enemies: [],
+    coins: [
+      { x: 210, y: 2640 }, { x: 280, y: 2310 }, { x: 350, y: 1980 },
+      { x: 590, y: 2280 }, // platform coins
+      { x: 280, y: 1660 }, { x: 210, y: 1330 },
+      { x: 150, y: 1660 }, // platform coins
+      { x: 280, y: 1000 }, { x: 350, y:  660 },
+      { x: 610, y:  820 }, // platform coins
+      { x: 280, y:  330 }, { x: 210, y:  100 },
+    ],
+    start: { x: 120, y: 2755 },
+    goal:  { x: 290, y:   28 },
+  },
+
+  {
+    name: 'Gale Ridge',
+    bg1: '#3a8ac0', bg2: '#a8d8e8',
+    worldW: 800,
+    worldH: 3200,
+    isVineLevel: true,
+    platforms: [
+      { x:  80, y: 3170, w: 220, h: 30 }, // start
+      { x: 540, y: 2700, w: 120, h: 18 }, // side platform — vine 2 apex
+      { x: 100, y: 2040, w: 120, h: 18 }, // side platform — vine 4 apex
+      { x: 550, y: 1360, w: 120, h: 18 }, // side platform — vine 6 apex
+      { x: 100, y:  680, w: 120, h: 18 }, // side platform — vine 8 apex
+      { x: 270, y:   28, w: 180, h: 22 }, // goal
+    ],
+    vines: [
+      { x: 210, y1: 2860, y2: 3200 },                                        // vine 1 static
+      { x: 280, y1: 2520, y2: 2880, swinging: true, amp: 85, spd: 1.0  },   // swinging → apex 365 or 195
+      { x: 350, y1: 2180, y2: 2540, swinging: true, amp: 75, spd: 0.9  },   // swinging → apex 425 or 275
+      { x: 280, y1: 1840, y2: 2200, swinging: true, amp: 85, spd: 1.1  },   // swinging → apex 195 or 365
+      { x: 210, y1: 1500, y2: 1860 },                                        // static rest
+      { x: 280, y1: 1160, y2: 1520, swinging: true, amp: 90, spd: 0.95 },   // swinging → apex 370 or 190
+      { x: 350, y1:  820, y2: 1180, swinging: true, amp: 75, spd: 1.05 },   // swinging → apex 425 or 275
+      { x: 280, y1:  480, y2:  840, swinging: true, amp: 85, spd: 1.0  },   // swinging → apex 195 or 365
+      { x: 210, y1:  140, y2:  500 },                                        // static
+      { x: 280, y1:   28, y2:   60 },                                        // GAP=80 px → double jump
+    ],
+    wallMobs: [
+      { x:  18, y: 2900, side: 'left'  },
+      { x: 782, y: 2500, side: 'right' },
+      { x:  18, y: 2100, side: 'left'  },
+      { x: 782, y: 1700, side: 'right' },
+      { x:  18, y: 1200, side: 'left'  },
+      { x: 782, y:  700, side: 'right' },
+    ],
+    enemies: [],
+    coins: [
+      { x: 210, y: 3040 }, { x: 280, y: 2700 }, { x: 350, y: 2360 },
+      { x: 600, y: 2700 }, // platform coins
+      { x: 280, y: 2020 }, { x: 210, y: 1680 },
+      { x: 150, y: 2040 }, // platform coins
+      { x: 280, y: 1340 }, { x: 350, y: 1000 },
+      { x: 610, y: 1360 }, // platform coins
+      { x: 280, y:  660 }, { x: 210, y:  330 },
+      { x: 150, y:  680 }, // platform coins
+      { x: 280, y:   80 },
+    ],
+    start: { x: 120, y: 3155 },
+    goal:  { x: 310, y:   28 },
+  },
+
+  {
+    name: 'Tempest Drake',
+    bg1: '#4090b8', bg2: '#98cce0',
+    worldW: 800,
+    worldH: 450,  // = H, so camera.y stays 0 — standard boss arena
+    isBoss: true,
+    isVineLevel: true,
+    platforms: [
+      { x: 0,   y: 418, w: 800, h: 32 },
+      { x: 64,  y: 295, w: 87,  h: 18 },
+      { x: 649, y: 295, w: 87,  h: 18 },
+      { x: 348, y: 358, w: 105, h: 18 },
+    ],
+    vines: [
+      { x: 160, y1:  60, y2: 290 },
+      { x: 400, y1:  60, y2: 353 },
+      { x: 640, y1:  60, y2: 290 },
+    ],
+    wallMobs: [],
+    enemies: [],
+    coins: [],
+    start: { x: 50, y: 382 },
+    goal:  { x: 400, y: 418 },
+  },
 ];
